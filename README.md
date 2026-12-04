@@ -39,3 +39,10 @@ The needed R packages to use the study are the following:
 - tidyverse
 - tidymodels
 - factoextra
+
+## Full Report
+
+The full analysis can be viewed here:
+
+https://abhishek-lamichhane2003.github.io/project-3-customer-retention/project_3_customer_segmentation_retention.html
+
