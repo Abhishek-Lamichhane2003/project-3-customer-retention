@@ -1,0 +1,568 @@
+---
+title: "Project 3: Customer Segmentation, Retention Modeling, and Marketing Allocation"
+subtitle: "Using PCA, k-means clustering, and logistic regression to make a $1 million marketing decision"
+author: "Abhishek Lamichhane"
+format:
+  html:
+    toc: true
+    code-fold: true
+    theme: cosmo
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Executive Summary
+
+In this project, the aim was to analyze customers' behavior while shopping in order to identify who they are, which ones would tend to return, and how the $1 million marketing budget could be divided.
+
+After performing PCA and k-means clustering, it turned out there were three key groups of customers such as Occasional customers, Regular Growth customers and High-Value Loyal Customers. The logistic regression model proved itself as one of the best performing models because it reached ROC-AUC of 0.846 and recency was found to be the most important predicting variable.
+
+In the light of such analysis, I would recommend that the marketing budget for the next marketing campaign should be allocated in the following way: give 50%, i.e., half of the marketing budget, to the Regular Growth group of customers because they are already valuable ones to the organization.
+
+## Final Marketing Budget Recommendation
+
+| Customer Segment | Customers | Allocation | Percent |
+|---|---:|---:|---:|
+| Regular Growth Customers | 800 | $500,000 | 50% |
+| Occasional Customers | 1,279 | $300,000 | 30% |
+| High-Value Loyal Customers | 249 | $200,000 | 20% |
+| **Total** | **2,328** | **$1,000,000** | **100%** |
+
+
+# Project overview
+
+The aim of the project is to observe the shopping patterns of customers and then use the findings to take a marketing decision. The three questions I wanted to answer were (1) what type of customers existed in the dataset, (2) what types of customers would most probably return again to the brand and (3) how the marketing budget of $1 million should be allocated between different customer segments.
+
+The questions above were answered by using three methods such as principal component analysis (PCA) to summarize customer patterns, k-means to group similar customers and logistic regression to predict likelihood of returning. Finally, from all the results I created customer profiles and then used them to allocate the budget.
+
+# Data set
+
+For this project, I am working with the dunnhumby Complete Journey data in R. I have used three data sets, namely demographics data, transaction data, and products data. The demographics data provides household level information, the transaction data shows what the customers have purchased, and the product data provides information about the products the customers purchased.
+
+I have three data sets: the transaction data consists of 75,000 records, product data has 92,331 products, and the demographics data consists of 801 households. The purpose of this study is to look into customer behavior; therefore, I have aggregated the transaction data at the household level.
+
+```{r}
+# Load packages used for the analysis
+library(completejourney)
+library(tidyverse)
+library(tidymodels)
+library(factoextra)
+
+# Load the three data sets used in this project
+data(demographics)
+data(transactions_sample)
+data(products)
+
+# Quick look at the size of each data set
+cat("Demographic records:", nrow(demographics), "\n")
+cat("Transaction records:", nrow(transactions_sample), "\n")
+cat("Products:", nrow(products), "\n")
+```
+
+
+# Part 1: Start with the business question
+
+For this project, I am considering each household to be one customer. In order to understand customers' purchasing habits I'll look at their purchases from January to September 2017. Then I'll examine October through December to see if the customers returned to make another purchase.
+
+A customer will be considered as retained if he/she makes one or more purchases within the last three months. I will use their earlier purchasing activities to predict whether the customers will return back to make purchases.
+
+| Element | Your definition |
+|---|---|
+| Unit of analysis | One household |
+| Observation period | Jan 1 - Sept 30 |
+| Holdout period | Oct 1 - Dec 31 |
+| Outcome | Whether the customer returns during the holdout period |
+
+# Part 2: Build a customer-level data set
+
+## 2.1 Create a time-based outcome
+
+I partitioned the transactional data according to the date of the purchases and analyzed the customers' purchase history for January - September to understand their shopping preferences. The data for October through December allowed me to examine whether the customers came back and spent again.
+
+In order to identify customers who made purchase, I assigned a flag as `retained = 1` when the customer made purchases, while `retained = 0` was used in case of no purchase made during the next three months.
+
+```{r}
+# Add a date to each transaction
+transactions <- transactions_sample |>
+  mutate(date = as.Date(transaction_timestamp))
+
+# First 9 months: used to study customer behavior
+feature_transactions <- transactions |>
+  filter(date >= as.Date("2017-01-01") &
+         date <= as.Date("2017-09-30"))
+
+# Last 3 months: used to check if customers returned
+holdout_transactions <- transactions |>
+  filter(date >= as.Date("2017-10-01") &
+         date <= as.Date("2017-12-31"))
+
+# Check the number of records in each group
+cat("First 9 months:", nrow(feature_transactions), "\n")
+cat("Last 3 months:", nrow(holdout_transactions), "\n")
+```
+```{r}
+# Find which customers came back in the last 3 months
+retention <- holdout_transactions |>
+  distinct(household_id) |>
+  mutate(retained = 1)
+
+# Count how many customers returned
+cat("Customers who returned:", nrow(retention), "\n")
+```
+
+
+## 2.2 Recommended customer features
+
+I used the following customer features to describe each household's shopping behavior:
+
+| Feature | Meaning | Why it may matter |
+|---|---|---|
+| `recency` | Days since the most recent purchase | Recent customers may be more engaged |
+| `frequency` | Number of transactions | Repeat behavior may indicate loyalty |
+| `monetary` | Total spending | Measures historical customer value |
+| `avg_basket` | Average spending per transaction | Distinguishes large and small purchases |
+| `product_diversity` | Number of distinct products or categories | Measures breadth of engagement |
+| `category_count` | Number of product categories purchased | Helps describe customer interests |
+| `family_size` | Number of people in the house | Helps describe spending size |
+
+```{r}
+# Add product information to the transactions
+feature_data <- feature_transactions |>
+  left_join(
+    products |> select(product_id, product_category),
+    by = "product_id"
+  )
+
+# Create one row for each customer
+customer_features <- feature_data |>
+  group_by(household_id) |>
+  summarise(
+    recency = as.numeric(as.Date("2017-09-30") - max(date)),
+    frequency = n_distinct(basket_id),
+    monetary = sum(sales_value, na.rm = TRUE),
+    avg_basket = monetary / frequency,
+    product_diversity = n_distinct(product_id),
+    category_count = n_distinct(product_category, na.rm = TRUE)
+  ) |>
+  ungroup()
+
+# Add household size
+customer_features <- customer_features |>
+  left_join(
+    demographics |> select(household_id, household_size),
+    by = "household_id"
+  ) |>
+  rename(family_size = household_size)
+
+# Add whether the customer returned
+customer_features <- customer_features |>
+  left_join(retention, by = "household_id") |>
+  mutate(retained = replace_na(retained, 0))
+
+# Look at the finished customer table
+customer_features |> head(10)
+```
+
+I built one row for each of my customers to include their purchases from the first nine months of the study. I measured recency to determine how recent their last purchase was, frequency for the number of times they shopped, and monetary value as the total spending. I also measured their average basket value, the number of product categories and distinct products purchased, and household size.
+
+The retained variable identifies whether or not a customer came back in the next three months. These variables will be used in the remainder of the project to segment or describe the customer base.
+
+# Part 3: PCA—summarize customer behavior
+
+Customer variables are often correlated. Customers who purchase frequently may also spend more, buy more categories, and have more transactions. If we use all of these variables without thinking carefully, we may count the same underlying behavior several times.
+
+I used PCA to combine the related customer variables into a smaller number of components. This makes it easier to understand the main differences in customer shopping behavior without using several similar variables separately.
+
+```{r}
+# Select the customer features for PCA
+pca_data <- customer_features |>
+  select(
+    recency,
+    frequency,
+    monetary,
+    avg_basket,
+    product_diversity,
+    category_count
+  ) |>
+  drop_na()
+
+# Check the data before PCA
+summary(pca_data)
+```
+```{r}
+# Run PCA and standardize the variables
+pca_result <- prcomp(pca_data, center = TRUE, scale. = TRUE)
+
+# Show how much variation each component explains
+summary(pca_result)
+
+# Show the PCA loadings
+round(pca_result$rotation, 3)
+```
+The first principal component (PC1) accounts for approximately 67.7% of the difference between customers. Frequency, total spending, product variety and category count all have high loadings on PC1. Because of that, I assume that PC1 reflects how active customers are. The more often people shop and the variety of goods they buy, the different they will be.
+
+PC2 accounts for another 16.8% and represents average basket size. This seems to divide customers based on what quantity of goods they usually spend during one trip. Combined PC1 and PC2 explain around 84.5% of total variation in customer data, which is very significant and indicates the importance of these components.
+
+```{r}
+# Plot the amount of variation explained by each component
+fviz_eig(
+  pca_result,
+  addlabels = TRUE,
+  ylim = c(0, 80)
+)
+```
+
+
+# Part 4: K-means—discover groups of similar customers
+
+I applied k-means clustering in order to identify groups of customers that had similar buying behavior. I chose to use the first two PCA components to cluster the data because taken together, they explained 84.5% of the variance of the customers' data.
+
+```{r}
+# Use the first two PCA components for clustering
+pca_scores <- as.data.frame(pca_result$x[, 1:2])
+
+# Compare different numbers of clusters using the elbow method
+fviz_nbclust(
+  pca_scores,
+  kmeans,
+  method = "wss",
+  k.max = 6
+)
+```
+
+```{r}
+# Check the silhouette scores for different numbers of clusters
+fviz_nbclust(
+  pca_scores,
+  kmeans,
+  method = "silhouette",
+  k.max = 6
+)
+```
+
+```{r}
+# Compare cluster sizes for k = 2, 3, and 4
+set.seed(123)
+
+k2 <- kmeans(pca_scores, centers = 2, nstart = 25)
+k3 <- kmeans(pca_scores, centers = 3, nstart = 25)
+k4 <- kmeans(pca_scores, centers = 4, nstart = 25)
+
+cat("k = 2:\n")
+print(table(k2$cluster))
+
+cat("\nk = 3:\n")
+print(table(k3$cluster))
+
+cat("\nk = 4:\n")
+print(table(k4$cluster))
+```
+I have run comparisons of models with 2, 3, and 4 clusters, and based on this I have determined the optimal number of clusters. The silhouette score indicated that 2 clusters gave the best performance. The elbow method suggested the steepest drop after the second or third cluster.
+
+I have selected 3 clusters because it gives the possibility to differentiate among more types of customers and as we had groups of significantly bigger sizes in the case of using 4 clusters (for example, some of the groups had only 156 users in the case of 4 clusters).
+
+```{r}
+# Final k-means model with 3 clusters
+set.seed(123)
+
+final_kmeans <- kmeans(
+  pca_scores,
+  centers = 3,
+  nstart = 25
+)
+
+# Add cluster number to the customer data
+customer_features$cluster <- factor(final_kmeans$cluster)
+
+# Compare the three clusters using the original customer variables
+cluster_summary <- customer_features |>
+  group_by(cluster) |>
+  summarise(
+    customers = n(),
+    avg_recency = mean(recency),
+    avg_frequency = mean(frequency),
+    avg_spending = mean(monetary),
+    avg_basket = mean(avg_basket),
+    avg_products = mean(product_diversity),
+    avg_categories = mean(category_count),
+    return_rate = mean(retained)
+  )
+
+cluster_summary
+```
+
+```{r}
+# Show the return rate for each cluster
+cluster_summary |>
+  select(cluster, customers, avg_recency, avg_frequency,
+         avg_spending, return_rate)
+```
+
+
+# Part 5: From clusters to meaningful customer segments
+
+Looking at the results, I named each cluster after their shopping habits as described.
+
+**Cluster 1 – Occasional Customers:** This was the biggest cluster that included 1,279 customers. The customers in this cluster did not shop as often or spend as much as other customers did. Also, compared to other clusters, this group had not purchased in the recent past. In addition, the return rate of this group was relatively low. For this group, the best approach was to use simple and low-priced campaigns.
+
+**Cluster 2 – High-Value Loyal Customers:** This group of customers had 249 people, but it was an elite group. The members of this group shopped often as well as spent large sums of money on goods. Their average spending was around $243 and over 90% of this group had returned in the past few months. Since these were high-value and loyal customers, the appropriate marketing activity for this group would be to retain them in the long-term without giving them significant promotional offers.
+
+**Cluster 3 – Regular Growth Customers:** The third cluster included 800 customers. Customers in this group had the spending patterns and frequency between the first and second group. Customers in this group had an average spending of $102. 
+
+```{r}
+# Give each cluster a customer segment name
+customer_features <- customer_features |>
+  mutate(
+    segment = case_when(
+      cluster == "1" ~ "Occasional Customers",
+      cluster == "2" ~ "High-Value Loyal Customers",
+      cluster == "3" ~ "Regular Growth Customers"
+    )
+  )
+
+# Make a summary table for the three segments
+segment_summary <- customer_features |>
+  group_by(segment) |>
+  summarise(
+    Customers = n(),
+    `Average Recency` = round(mean(recency), 1),
+    `Average Frequency` = round(mean(frequency), 1),
+    `Average Spending` = round(mean(monetary), 2),
+    `Return Rate (%)` = round(mean(retained) * 100, 1)
+  )
+
+segment_summary
+```
+
+
+# Part 6: Logistic regression—predict which customers will return
+
+## 6.1 Define the prediction question
+
+The goal of the logistic regression model is to predict the likelihood of a customer returning in the last three months of the year using their shopping behavior during the first nine months. In this instance, the response variable is the status `retained`, such that 1 means the customer returned and 0 means the customer did not return.
+
+## 6.2 Fit and evaluate the model
+
+```{r}
+# Prepare the data for logistic regression
+model_data <- customer_features |>
+  select(
+    retained,
+    recency,
+    frequency,
+    monetary,
+    avg_basket,
+    product_diversity,
+    category_count
+  )
+
+# Split the data into training and testing groups
+set.seed(123)
+
+data_split <- initial_split(
+  model_data,
+  prop = 0.80,
+  strata = retained
+)
+
+train_data <- training(data_split)
+test_data <- testing(data_split)
+
+cat("Training customers:", nrow(train_data), "\n")
+cat("Testing customers:", nrow(test_data), "\n")
+```
+
+```{r}
+# Build the logistic regression model
+log_model <- glm(
+  retained ~ recency + frequency + monetary +
+    avg_basket + product_diversity + category_count,
+  data = train_data,
+  family = binomial
+)
+
+# Look at the model results
+summary(log_model)
+```
+```{r}
+# Predict return probabilities for the test customers
+test_predictions <- test_data |>
+  mutate(
+    predicted_prob = predict(
+      log_model,
+      newdata = test_data,
+      type = "response"
+    ),
+    predicted_class = ifelse(predicted_prob >= 0.5, 1, 0)
+  )
+
+# Confusion matrix
+table(
+  Actual = test_predictions$retained,
+  Predicted = test_predictions$predicted_class
+)
+```
+```{r}
+# Calculate model evaluation measures
+TP <- 387
+TN <- 11
+FP <- 56
+FN <- 13
+
+accuracy <- (TP + TN) / (TP + TN + FP + FN)
+sensitivity <- TP / (TP + FN)
+specificity <- TN / (TN + FP)
+precision <- TP / (TP + FP)
+
+cat("Accuracy:", round(accuracy, 3), "\n")
+cat("Sensitivity:", round(sensitivity, 3), "\n")
+cat("Specificity:", round(specificity, 3), "\n")
+cat("Precision:", round(precision, 3), "\n")
+```
+```{r}
+# Calculate ROC-AUC
+roc_results <- roc_auc(
+  test_predictions |>
+    mutate(retained = factor(retained)),
+  truth = retained,
+  predicted_prob,
+  event_level = "second"
+)
+
+roc_results
+```
+I employed 80% of the customers to develop a logistic regression model, and used the remaining 20% for the testing of this model. The model achieved an accuracy of 85.2%, and the corresponding ROC-AUC was 0.846. Therefore, it can be concluded that the model performs well in differentiating between those who returned to shop and those who did not.
+
+With regard to the measures of the model performance, it was observed that the sensitivity of the model was 96.8%, which was quite impressive in identifying the customers who returned. But when looking at specificity, the value was 16.4%, which shows that the model failed to do well at identifying the ones who did not return to the shop.
+
+Therefore, the performance of the logistic regression model should not be judged based only on its accuracy, since the above measures indicate the same thing.
+
+Recency was the strongest predictive indicator in the model. The estimate of coefficient was negative indicating that the probability of a customer returning to shop decreased if such customers were inactive (no transaction) for a longer time.
+
+## 6.3 Put in PCA weights or clusters to the regression model to see if it improves the model. Is there multicollinearity?
+```{r}
+# Add PCA scores and cluster information to a new model
+model_data_extra <- customer_features |>
+  mutate(
+    PC1 = pca_result$x[, 1],
+    PC2 = pca_result$x[, 2]
+  ) |>
+  select(
+    retained,
+    recency,
+    frequency,
+    monetary,
+    avg_basket,
+    product_diversity,
+    category_count,
+    PC1,
+    PC2,
+    cluster
+  )
+
+# Fit a model that also includes PCA and cluster information
+log_model_extra <- glm(
+  retained ~ recency + frequency + monetary +
+    avg_basket + product_diversity + category_count +
+    PC1 + PC2 + cluster,
+  data = model_data_extra,
+  family = binomial
+)
+
+# Compare the two models
+cat("Original model AIC:", AIC(log_model), "\n")
+cat("Model with PCA and clusters AIC:", AIC(log_model_extra), "\n")
+```
+```{r}
+# Check correlations between the original predictor variables
+cor(
+  model_data |>
+    select(-retained)
+) |>
+  round(2)
+```
+Including PCA scores and cluster assignment didn't improve regression performance. The base model had an AIC value of 1194 and the PCA with cluster-based model had an AIC of 1485 which is worse performance for the new model. In order to improve performance on a regression model it would be better to utilize the original AIC of 1194.
+
+Furthermore, I noticed very high correlation in some of the customer variables. There was correlation between product diversity and category count with a value of 0.98. Similarly, the frequency variable also correlated strongly with product diversity and category count. This suggests multicollinearity in our model because we have multiple measures of similar customer shopping behaviors.
+
+```{r}
+# Create a simple calibration table
+calibration_data <- test_predictions |>
+  mutate(prob_group = ntile(predicted_prob, 5)) |>
+  group_by(prob_group) |>
+  summarise(
+    average_predicted = mean(predicted_prob),
+    actual_return_rate = mean(retained)
+  )
+
+# Plot predicted probability against actual return rate
+ggplot(
+  calibration_data,
+  aes(x = average_predicted, y = actual_return_rate)
+) +
+  geom_point(size = 3) +
+  geom_line() +
+  geom_abline(linetype = "dashed") +
+  labs(
+    title = "Predicted vs. Actual Customer Return",
+    x = "Average Predicted Probability",
+    y = "Actual Return Rate"
+  )
+```
+```{r}
+# Check model predictions for each customer segment
+segment_predictions <- customer_features |>
+  mutate(
+    predicted_prob = predict(
+      log_model,
+      newdata = customer_features,
+      type = "response"
+    )
+  ) |>
+  group_by(segment) |>
+  summarise(
+    Customers = n(),
+    `Average Predicted Return (%)` =
+      round(mean(predicted_prob) * 100, 1),
+    `Actual Return (%)` =
+      round(mean(retained) * 100, 1)
+  )
+
+segment_predictions
+```
+The calibration plot illustrates that the predicted probabilities are near the real return rates. Additionally, the model also generated similar results among the three segments of the customer groups. For instance, it predicted that approximately 75.8% of the occasional customers would return, which compared favorably to the actual return rate for that customer segment of 75.7%. The model predictions were also similar for other segments of the customer groups. 
+
+I used 0.50 as the cutoff value. In terms of identifying returning customers, it was effective but the low specificity suggested that the cutoff value was not good at identifying non-returning customers. If a particular company values identification of the returning customers over identification of customers who may not return, they could experiment with a different cutoff value.
+
+# Part 7: Allocate the $1,000,000 marketing budget
+
+## 7.1 Should the money be divided equally?
+
+I wouldn’t divide the $1 million equally among the three groups, given that the three groups differ significantly with respect to spending habits, shopping frequency, and probability of coming back. I want to invest more where I potentially can increase the value from the customers, although, at the same time, retain a portion of resources for loyalty customers and those customers for whom I would need to incentivize them in order to get them back.
+
+## 7.2 A reasonable strategic framework
+
+The group I would like to concentrate on would be the Regular Growth Customer. They shop quite frequently and spend significantly more than the occasional customers but have yet to be considered the High-Value ones, meaning that there is an immense potential for them to grow.
+
+I would still continue to allocate marketing funds to the High-Value Loyal Customer group since they remain the company's best clients. Nevertheless, the return rate for this group is almost at a hundred percent, meaning we probably don't need to invest in expensive marketing for them, and many customers from this group would return to shop regardless of marketing initiatives.
+
+Finally, I still intend to invest in promotional campaigns directed towards Occasional Customers who constitute the largest group, although their return rate is quite low. However, I would mostly utilize cheaper options to market to this group, since their average spending level is relatively low.
+
+## 7.3 Required budget table
+
+| Segment | Customers | Predicted return rate | Value measure | Marketing action | Allocation | Percent of budget | Justification |
+|---|---:|---:|---|---|---:|---:|---|
+| Regular Growth Customers | 800 | 96.7% | Avg. spending $101.88 | Targeted offers and cross-selling | $500,000 | 50% | Strong current value with room to grow toward the high-value group |
+| Occasional Customers | 1,279 | 75.8% | Avg. spending $23.88 | Low-cost reminders and promotions | $300,000 | 30% | Largest group and lowest return rate, but lower current customer value |
+| High-Value Loyal Customers | 249 | 99.9% | Avg. spending $243.20 | Loyalty rewards and personalized offers | $200,000 | 20% | Highest-value customers, but most are already very likely to return |
+| **Total** | **2,328** |  |  |  | **$1,000,000** | **100%** |  |
+
+I chose to give the biggest share of the marketing budget to the Regular Growth Customers because I believe these customers have the highest potential of increasing their future value. They have already spent an average of about $102 and shop regularly so, with the marketing efforts, we could increase the number of those customers to move them towards the High-Value segment.
+
+The Occasional Customers receive 30% of marketing budget. This group has the lowest chances of returning and is the largest group of customers as well, and this means we have an opportunity to bring some of them back. Because, however, these customers spend not a lot of money at the moment, I would focus on cheap marketing techniques such as sending out email reminders, coupons or limited discount offers.
+
+The High-Value loyal Customers receive 20% of marketing budget. It's a segment that comprises the most important, valuable customers, but they are returning customers with predicted return rate approaching 100%. For these customers, the marketing budget can be used to introduce some loyalty rewards and personalized offers rather than expensive discounts.
+
+I would use additional purchases, spending, and repeat visitations post-campaign to evaluate the success of the campaign. Additionally, testing will be done in each segment using control group. Some customers would be shown the campaign, others would not be shown. By comparing the performance of the two groups we would understand whether the campaign made any purchases additional to what would be happening otherwise.
