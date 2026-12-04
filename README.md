@@ -29,7 +29,7 @@ Based on the results from the study and the identified customer segments, the fo
 
 - $500,000 to Regular Growth Customers
 - $300,000 to Occasional Customers
-- $200,000 to Loyal High-Value Customers
+- $200,000 to High-Value Loyal Customers
 
 To execute the project, open the RStudio project file and launch the Quarto (.qmd) file. Install the R packages, if needed, and press the Render button from within the RStudio interface.
 
