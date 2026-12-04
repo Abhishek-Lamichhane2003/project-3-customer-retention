@@ -20,7 +20,7 @@ Conclusion from the Study
 The study resulted in three customer segments being identified:
 
 1. Occasional Customer
-2. Loyal High-Value Customer
+2. High-Value Loyal Customer
 3. Regular Growth Customer
 
 Logistic Regression resulted in an ROC-AUC of approximately 0.846.
